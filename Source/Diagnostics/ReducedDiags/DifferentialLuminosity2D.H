@@ -9,6 +9,7 @@
 #ifndef WARPX_DIAGNOSTICS_REDUCEDDIAGS_DIFFERENTIALLUMINOSITY2D_H_
 #define WARPX_DIAGNOSTICS_REDUCEDDIAGS_DIFFERENTIALLUMINOSITY2D_H_
 
+#include "LuminosityGrid.H"
 #include "ReducedDiags.H"
 #include <AMReX_GpuContainers.H>
 #include <AMReX_TableData.H>
@@ -61,6 +62,9 @@ public:
     void WriteToFile (int step) const final;
 
 private:
+
+    /// grid on which the macroparticles of the two species are paired
+    LuminosityGrid m_luminosity_grid;
 
     /// output table in which to accumulate the luminosity across timesteps
     amrex::TableData<amrex::Real,2> m_d_data_2D;

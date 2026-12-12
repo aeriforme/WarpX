@@ -92,3 +92,15 @@ print("Tolerance: ", tol3)
 assert error1 < tol1
 assert error2 < tol2
 assert error3 < tol3
+
+# With a coarse grid and a refined luminosity grid, also check that pairing
+# in the PIC cells underestimates the luminosity (by about 8% here),
+# i.e. that the refinement matters in this test
+if "lumi_grid" in test_name:
+    data_pic = np.loadtxt(
+        "./diags/reducedfiles/DifferentialLuminosity_beam1_beam2_pic_cells.txt"
+    )
+    L_pic = data_pic[-1, -1]
+    error_pic = (L_th - L_pic) / L_th
+    print("Total luminosity relative error with the PIC cells: ", error_pic)
+    assert 0.05 < error_pic < 0.11

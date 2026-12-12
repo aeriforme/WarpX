@@ -9,6 +9,7 @@
 #ifndef WARPX_DIAGNOSTICS_REDUCEDDIAGS_DIFFERENTIALLUMINOSITY_H_
 #define WARPX_DIAGNOSTICS_REDUCEDDIAGS_DIFFERENTIALLUMINOSITY_H_
 
+#include "LuminosityGrid.H"
 #include "ReducedDiags.H"
 #include <AMReX_GpuContainers.H>
 
@@ -54,6 +55,9 @@ private:
 
     /// map to store header texts and indices of the reduced diagnostics
     std::map<std::string, aux_header_index> m_headers_indices;
+
+    /// grid on which the macroparticles of the two species are paired
+    LuminosityGrid m_luminosity_grid;
 
     // Array in which to accumulate the total and binned luminosity across timesteps
     amrex::Gpu::DeviceVector< amrex::Real > d_data;

@@ -5864,6 +5864,17 @@ This shifts analysis from post-processing to runtime calculation of reduction op
         * ``<reduced_diags_name>.bin_min`` (``float``, in eV)
             The maximum value of :math:`\mathcal{E}^*` for which the differential luminosity is computed.
 
+        * ``<reduced_diags_name>.luminosity_grid.ref_ratio_vect`` (``one integer per dimension``) optional (default ``1`` in every direction)
+            The luminosity is computed by pairing macroparticles of the two species that are in the same cell, by default the PIC cells.
+            This estimate is biased low if the cells are not small compared to the overlap region of the two species
+            (e.g., flat beams colliding at a crossing angle).
+            This parameter refines the cells used for pairing by the given ratio in each direction, inside the region given by ``fine_tag_lo/hi``.
+            Only this diagnostic is affected: the field solve, the particle push and the mesh refinement are unchanged.
+
+        * ``<reduced_diags_name>.luminosity_grid.fine_tag_lo/hi`` (``one float per dimension``, in meters) optional (default: whole domain)
+            Lower and upper corners of the region where the pairing cells are refined.
+            As for :pp:param:`warpx.fine_tag_lo`, a PIC cell is refined if its center is inside this region.
+
     * ``DifferentialLuminosity2D``
         This type computes the two-dimensional differential luminosity between two species, defined as:
 
@@ -5900,6 +5911,9 @@ This shifts analysis from post-processing to runtime calculation of reduction op
 
         * ``<reduced_diags_name>.bin_min_2`` (``float``, in eV)
             The minimum value of :math:`E_2` for which the 2D differential luminosity is computed.
+
+        * ``<reduced_diags_name>.luminosity_grid.ref_ratio_vect`` and ``<reduced_diags_name>.luminosity_grid.fine_tag_lo/hi`` optional
+            Refined pairing cells, as for ``DifferentialLuminosity``.
 
         * ``<reduced_diags_name>.file_min_digits`` (``int``) optional (default ``6``)
             The minimum number of digits used for the iteration number appended to the diagnostic file names.

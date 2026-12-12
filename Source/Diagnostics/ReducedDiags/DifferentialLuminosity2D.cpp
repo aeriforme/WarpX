@@ -7,6 +7,7 @@
  */
 #include "DifferentialLuminosity2D.H"
 
+#include "Diagnostics/ReducedDiags/LuminosityGrid.H"
 #include "Diagnostics/ReducedDiags/ReducedDiags.H"
 #include "Diagnostics/OpenPMDHelpFunction.H"
 #include "Particles/Collision/BinaryCollision/ParticleShufflers.H"
@@ -67,7 +68,7 @@ namespace io = openPMD;
 
 
 DifferentialLuminosity2D::DifferentialLuminosity2D (const std::string& rd_name)
-: ReducedDiags{rd_name}
+: ReducedDiags{rd_name}, m_luminosity_grid{rd_name}
 {
     // RZ coordinate is not supported
 #if (defined WARPX_DIM_RZ)
@@ -181,9 +182,8 @@ void DifferentialLuminosity2D::ComputeDiags (int step)
 #pragma omp parallel if (amrex::Gpu::notInLaunchRegion())
 #endif
     for (int lev = 0; lev < nlevs; ++lev) {
-        // get cell volume and timestep at current level
+        // get geometry and timestep at current level
         Geometry const & geom = warpx.Geom(lev);
-        const Real dV = AMREX_D_TERM(geom.CellSize(0), *geom.CellSize(1), *geom.CellSize(2));
         const Real dt = warpx.getdt(lev);
 
         for (amrex::MFIter mfi = species_1.MakeMFIter(lev); mfi.isValid(); ++mfi){
@@ -191,166 +191,177 @@ void DifferentialLuminosity2D::ComputeDiags (int step)
             ParticleTileType& ptile_1 = species_1.ParticlesAt(lev, mfi);
             ParticleTileType& ptile_2 = species_2.ParticlesAt(lev, mfi);
 
-            ParticleBins bins_1 = ParticleUtils::findParticlesInEachCell( warpx.Geom(lev), mfi, ptile_1 );
-            ParticleBins bins_2 = ParticleUtils::findParticlesInEachCell( warpx.Geom(lev), mfi, ptile_2 );
+            // Pair the macroparticles in the cells of the luminosity grid: the PIC cells, or
+            // refined cells in part of the domain, which are processed in chunks
+            auto const pairing_regions = m_luminosity_grid.GetPairingRegions(
+                geom, mfi.tilebox(IntVect::TheZeroVector()));
+            for (auto const& region : pairing_regions) {
 
-            // species 1
-            const auto soa_1 = ptile_1.getParticleTileData();
-            index_type* AMREX_RESTRICT indices_1 = bins_1.permutationPtr();
-            index_type const* AMREX_RESTRICT cell_offsets_1 = bins_1.offsetsPtr();
+                // volume of a pairing cell
+                const Real dV = region.dV;
 
-            // extract particle data of species 1 in the current tile/box
-            amrex::ParticleReal * const AMREX_RESTRICT w1  = soa_1.m_rdata[PIdx::w];
-            amrex::ParticleReal * const AMREX_RESTRICT u1x = soa_1.m_rdata[PIdx::ux]; // u=v*gamma=p/m
-            amrex::ParticleReal * const AMREX_RESTRICT u1y = soa_1.m_rdata[PIdx::uy];
-            amrex::ParticleReal * const AMREX_RESTRICT u1z = soa_1.m_rdata[PIdx::uz];
-            bool const species1_is_photon = species_1.AmIA<PhysicalSpecies::photon>();
+                ParticleBins bins_1 = LuminosityGrid::FindParticlesInEachPairingCell( geom, mfi, region, ptile_1 );
+                ParticleBins bins_2 = LuminosityGrid::FindParticlesInEachPairingCell( geom, mfi, region, ptile_2 );
 
-            // same for species 2
-            const auto soa_2 = ptile_2.getParticleTileData();
-            index_type* AMREX_RESTRICT indices_2 = bins_2.permutationPtr();
-            index_type const* AMREX_RESTRICT cell_offsets_2 = bins_2.offsetsPtr();
+                // species 1
+                const auto soa_1 = ptile_1.getParticleTileData();
+                index_type* AMREX_RESTRICT indices_1 = bins_1.permutationPtr();
+                index_type const* AMREX_RESTRICT cell_offsets_1 = bins_1.offsetsPtr();
 
-            amrex::ParticleReal * const AMREX_RESTRICT w2  = soa_2.m_rdata[PIdx::w];
-            amrex::ParticleReal * const AMREX_RESTRICT u2x = soa_2.m_rdata[PIdx::ux];
-            amrex::ParticleReal * const AMREX_RESTRICT u2y = soa_2.m_rdata[PIdx::uy];
-            amrex::ParticleReal * const AMREX_RESTRICT u2z = soa_2.m_rdata[PIdx::uz];
-            bool const species2_is_photon = species_2.AmIA<PhysicalSpecies::photon>();
+                // extract particle data of species 1 in the current tile/box
+                amrex::ParticleReal * const AMREX_RESTRICT w1  = soa_1.m_rdata[PIdx::w];
+                amrex::ParticleReal * const AMREX_RESTRICT u1x = soa_1.m_rdata[PIdx::ux]; // u=v*gamma=p/m
+                amrex::ParticleReal * const AMREX_RESTRICT u1y = soa_1.m_rdata[PIdx::uy];
+                amrex::ParticleReal * const AMREX_RESTRICT u1z = soa_1.m_rdata[PIdx::uz];
+                bool const species1_is_photon = species_1.AmIA<PhysicalSpecies::photon>();
 
-            // Extract low-level (cell-level) data
-            auto const n_cells = static_cast<int>(bins_1.numBins());
+                // same for species 2
+                const auto soa_2 = ptile_2.getParticleTileData();
+                index_type* AMREX_RESTRICT indices_2 = bins_2.permutationPtr();
+                index_type const* AMREX_RESTRICT cell_offsets_2 = bins_2.offsetsPtr();
 
-            IndependentPairHelper<index_type> indep_pairs(n_cells, cell_offsets_1, cell_offsets_2);
-            indep_pairs.shuffle(indices_1, indices_2);
+                amrex::ParticleReal * const AMREX_RESTRICT w2  = soa_2.m_rdata[PIdx::w];
+                amrex::ParticleReal * const AMREX_RESTRICT u2x = soa_2.m_rdata[PIdx::ux];
+                amrex::ParticleReal * const AMREX_RESTRICT u2y = soa_2.m_rdata[PIdx::uy];
+                amrex::ParticleReal * const AMREX_RESTRICT u2z = soa_2.m_rdata[PIdx::uz];
+                bool const species2_is_photon = species_2.AmIA<PhysicalSpecies::photon>();
 
-            const int n_independent_pairs = indep_pairs.numIndependentPairs();
-            const index_type*  AMREX_RESTRICT p_coll_offsets = indep_pairs.collisionOffsetsPtr();
+                // Extract low-level (cell-level) data
+                // (the bins may have one more entry, for the macroparticles outside the region)
+                auto const n_cells = region.numCells();
 
-            // Loop over independent pairs
-            // This uses the Takizuka and Abe pairing algorithm
-            // (https://doi.org/10.1016/0021-9991(77)90099-7)
-            // to estimate the number of collisions in each cell.
-            // Instead of evaluating the number of collisions for every `NI1*NI2`
-            // pair of macroparticles, it samples max(NI1,NI2) pairs
-            // and scales the resulting number by multiplying by min(NI1,NI2).
-            // The parallelization strategy follows: https://dl.acm.org/doi/10.1145/3732775.3733578
-            // amrex::For: iterations accumulate into shared luminosity bins;
-            // in serial (non-OpenMP) builds HostDevice::Atomic::Add is a plain
-            // +=, which is unsafe under the SIMD pragma of ParallelFor
-            // (see issue #7097)
-            amrex::For( n_independent_pairs, [=] AMREX_GPU_DEVICE (int i_coll) noexcept
-            {
-                // to avoid type mismatch errors
-                auto ui_coll = (index_type)i_coll;
+                IndependentPairHelper<index_type> indep_pairs(n_cells, cell_offsets_1, cell_offsets_2);
+                indep_pairs.shuffle(indices_1, indices_2);
 
-                // Use a bisection algorithm to find the index of the cell in which this pair is located
-                const int i_cell = amrex::bisect( p_coll_offsets, 0, n_cells, ui_coll );
+                const int n_independent_pairs = indep_pairs.numIndependentPairs();
+                const index_type*  AMREX_RESTRICT p_coll_offsets = indep_pairs.collisionOffsetsPtr();
 
-                // The particles from species1 that are in the cell `i_cell` are
-                // given by the `indices_1[cell_start_1:cell_stop_1]`
-                index_type const cell_start_1 = cell_offsets_1[i_cell];
-                index_type const cell_stop_1  = cell_offsets_1[i_cell+1];
-
-                // Same for species 2
-                index_type const cell_start_2 = cell_offsets_2[i_cell];
-                index_type const cell_stop_2  = cell_offsets_2[i_cell+1];
-
-                const index_type NI1 = cell_stop_1 - cell_start_1;
-                const index_type NI2 = cell_stop_2 - cell_start_2;
-                const index_type max_N = amrex::max(NI1,NI2);
-                const index_type min_N = amrex::min(NI1,NI2);
-
-                // collision number of the cell
-                const index_type coll_idx = ui_coll - p_coll_offsets[i_cell];
-                index_type i_1 = cell_start_1 + coll_idx;
-                index_type i_2 = cell_start_2 + coll_idx;
-
-                // we will start from collision number = coll_idx and then add
-                // stride (smaller set size) until we do all collisions (larger set size)
-                for (index_type k = coll_idx; k < max_N; k += min_N)
+                // Loop over independent pairs
+                // This uses the Takizuka and Abe pairing algorithm
+                // (https://doi.org/10.1016/0021-9991(77)90099-7)
+                // to estimate the number of collisions in each cell.
+                // Instead of evaluating the number of collisions for every `NI1*NI2`
+                // pair of macroparticles, it samples max(NI1,NI2) pairs
+                // and scales the resulting number by multiplying by min(NI1,NI2).
+                // The parallelization strategy follows: https://dl.acm.org/doi/10.1145/3732775.3733578
+                // amrex::For: iterations accumulate into shared luminosity bins;
+                // in serial (non-OpenMP) builds HostDevice::Atomic::Add is a plain
+                // +=, which is unsafe under the SIMD pragma of ParallelFor
+                // (see issue #7097)
+                amrex::For( n_independent_pairs, [=] AMREX_GPU_DEVICE (int i_coll) noexcept
                 {
-                    index_type const j_1 = indices_1[i_1];
-                    index_type const j_2 = indices_2[i_2];
+                    // to avoid type mismatch errors
+                    auto ui_coll = (index_type)i_coll;
 
-                    Real p1t=0, p1x=0, p1y=0, p1z=0; // components of 4-momentum of particle 1
-                    Real const u1_sq =  u1x[j_1]*u1x[j_1] + u1y[j_1]*u1y[j_1] + u1z[j_1]*u1z[j_1];
-                    if (species1_is_photon) {
-                        // photon case (momentum is normalized by m_e in WarpX)
-                        p1t = PhysConst::m_e*std::sqrt( u1_sq );
-                        p1x = PhysConst::m_e*u1x[j_1];
-                        p1y = PhysConst::m_e*u1y[j_1];
-                        p1z = PhysConst::m_e*u1z[j_1];
-                    } else {
-                        p1t = m1*std::sqrt( c2 + u1_sq );
-                        p1x = m1*u1x[j_1];
-                        p1y = m1*u1y[j_1];
-                        p1z = m1*u1z[j_1];
-                    }
+                    // Use a bisection algorithm to find the index of the cell in which this pair is located
+                    const int i_cell = amrex::bisect( p_coll_offsets, 0, n_cells, ui_coll );
 
-                    Real p2t=0, p2x=0, p2y=0, p2z=0; // components of 4-momentum of particle 2
-                    Real const u2_sq =  u2x[j_2]*u2x[j_2] + u2y[j_2]*u2y[j_2] + u2z[j_2]*u2z[j_2];
-                    if (species2_is_photon) {
-                        // photon case (momentum is normalized by m_e in WarpX)
-                        p2t = PhysConst::m_e*std::sqrt( u2_sq );
-                        p2x = PhysConst::m_e*u2x[j_2];
-                        p2y = PhysConst::m_e*u2y[j_2];
-                        p2z = PhysConst::m_e*u2z[j_2];
-                    } else {
-                        p2t = m2*std::sqrt( c2 + u2_sq );
-                        p2x = m2*u2x[j_2];
-                        p2y = m2*u2y[j_2];
-                        p2z = m2*u2z[j_2];
-                    }
+                    // The particles from species1 that are in the cell `i_cell` are
+                    // given by the `indices_1[cell_start_1:cell_stop_1]`
+                    index_type const cell_start_1 = cell_offsets_1[i_cell];
+                    index_type const cell_stop_1  = cell_offsets_1[i_cell+1];
 
-                    Real const E_1 = p1t * c_over_qe; // eV
-                    Real const E_2 = p2t * c_over_qe; // eV
+                    // Same for species 2
+                    index_type const cell_start_2 = cell_offsets_2[i_cell];
+                    index_type const cell_stop_2  = cell_offsets_2[i_cell+1];
 
-                    // determine energy bin of particle 1
-                    int const bin_1 = int(Math::floor((E_1-bin_min_1)/bin_size_1));
+                    const index_type NI1 = cell_stop_1 - cell_start_1;
+                    const index_type NI2 = cell_stop_2 - cell_start_2;
+                    const index_type max_N = amrex::max(NI1,NI2);
+                    const index_type min_N = amrex::min(NI1,NI2);
 
-                    // determine energy bin of particle 2
-                    int const bin_2 = int(Math::floor((E_2-bin_min_2)/bin_size_2));
+                    // collision number of the cell
+                    const index_type coll_idx = ui_coll - p_coll_offsets[i_cell];
+                    index_type i_1 = cell_start_1 + coll_idx;
+                    index_type i_2 = cell_start_2 + coll_idx;
 
-                    if ( bin_1>=0 && bin_1<num_bins_1 && bin_2>=0 && bin_2<num_bins_2 ) {
-                        Real const inv_p1t = 1.0_rt/p1t;
-                        Real const inv_p2t = 1.0_rt/p2t;
+                    // we will start from collision number = coll_idx and then add
+                    // stride (smaller set size) until we do all collisions (larger set size)
+                    for (index_type k = coll_idx; k < max_N; k += min_N)
+                    {
+                        index_type const j_1 = indices_1[i_1];
+                        index_type const j_2 = indices_2[i_2];
 
-                        Real const beta1_sq = (p1x*p1x + p1y*p1y + p1z*p1z) * inv_p1t*inv_p1t;
-                        Real const beta2_sq = (p2x*p2x + p2y*p2y + p2z*p2z) * inv_p2t*inv_p2t;
-                        Real const beta1_dot_beta2 =
-                            (p1x*p2x + p1y*p2y + p1z*p2z) * inv_p1t*inv_p2t;
+                        Real p1t=0, p1x=0, p1y=0, p1z=0; // components of 4-momentum of particle 1
+                        Real const u1_sq =  u1x[j_1]*u1x[j_1] + u1y[j_1]*u1y[j_1] + u1z[j_1]*u1z[j_1];
+                        if (species1_is_photon) {
+                            // photon case (momentum is normalized by m_e in WarpX)
+                            p1t = PhysConst::m_e*std::sqrt( u1_sq );
+                            p1x = PhysConst::m_e*u1x[j_1];
+                            p1y = PhysConst::m_e*u1y[j_1];
+                            p1z = PhysConst::m_e*u1z[j_1];
+                        } else {
+                            p1t = m1*std::sqrt( c2 + u1_sq );
+                            p1x = m1*u1x[j_1];
+                            p1y = m1*u1y[j_1];
+                            p1z = m1*u1z[j_1];
+                        }
 
-                        // Here we use the fact that:
-                        // (v1 - v2)^2 = v1^2 + v2^2 - 2 v1.v2
-                        // and (v1 x v2)^2 = v1^2 v2^2 - (v1.v2)^2
-                        // we also use beta=v/c instead of v
-                        Real const radicand = beta1_sq + beta2_sq - 2*beta1_dot_beta2 -
-                            beta1_sq*beta2_sq + beta1_dot_beta2*beta1_dot_beta2;
+                        Real p2t=0, p2x=0, p2y=0, p2z=0; // components of 4-momentum of particle 2
+                        Real const u2_sq =  u2x[j_2]*u2x[j_2] + u2y[j_2]*u2y[j_2] + u2z[j_2]*u2z[j_2];
+                        if (species2_is_photon) {
+                            // photon case (momentum is normalized by m_e in WarpX)
+                            p2t = PhysConst::m_e*std::sqrt( u2_sq );
+                            p2x = PhysConst::m_e*u2x[j_2];
+                            p2y = PhysConst::m_e*u2y[j_2];
+                            p2z = PhysConst::m_e*u2z[j_2];
+                        } else {
+                            p2t = m2*std::sqrt( c2 + u2_sq );
+                            p2x = m2*u2x[j_2];
+                            p2y = m2*u2y[j_2];
+                            p2z = m2*u2z[j_2];
+                        }
 
-                        // Scale the number of collisions by multiplying by `min_N`
-                        // to reflect the fact that we only sampled `max_N` pairs
-                        // instead of `NI1*NI2`
-                        Real const d2L_dE1_dE2 = PhysConst::c *
-                            std::sqrt(amrex::max(radicand, 0.0_rt)) * min_N *
-                            w1[j_1] * w2[j_2] / (dV * bin_size_1 * bin_size_2) * dt; // m^-2 eV^-2
+                        Real const E_1 = p1t * c_over_qe; // eV
+                        Real const E_2 = p2t * c_over_qe; // eV
 
-                        amrex::Real &data = d_table(bin_1, bin_2);
-                        amrex::HostDevice::Atomic::Add(&data, d2L_dE1_dE2);
-                    }
+                        // determine energy bin of particle 1
+                        int const bin_1 = int(Math::floor((E_1-bin_min_1)/bin_size_1));
 
-                    if (max_N == NI1) {
-                        i_1 += min_N;
-                    }
-                    if (max_N == NI2) {
-                        i_2 += min_N;
-                    }
-                } // k
-            }); // cells
+                        // determine energy bin of particle 2
+                        int const bin_2 = int(Math::floor((E_2-bin_min_2)/bin_size_2));
 
-            // bins_1, bins_2 and indep_pairs go out of scope (and their device
-            // buffers may be reused by the next box, on a different GPU stream)
-            // before the amrex::For above is guaranteed to have finished reading them
-            amrex::Gpu::streamSynchronize();
+                        if ( bin_1>=0 && bin_1<num_bins_1 && bin_2>=0 && bin_2<num_bins_2 ) {
+                            Real const inv_p1t = 1.0_rt/p1t;
+                            Real const inv_p2t = 1.0_rt/p2t;
+
+                            Real const beta1_sq = (p1x*p1x + p1y*p1y + p1z*p1z) * inv_p1t*inv_p1t;
+                            Real const beta2_sq = (p2x*p2x + p2y*p2y + p2z*p2z) * inv_p2t*inv_p2t;
+                            Real const beta1_dot_beta2 =
+                                (p1x*p2x + p1y*p2y + p1z*p2z) * inv_p1t*inv_p2t;
+
+                            // Here we use the fact that:
+                            // (v1 - v2)^2 = v1^2 + v2^2 - 2 v1.v2
+                            // and (v1 x v2)^2 = v1^2 v2^2 - (v1.v2)^2
+                            // we also use beta=v/c instead of v
+                            Real const radicand = beta1_sq + beta2_sq - 2*beta1_dot_beta2 -
+                                beta1_sq*beta2_sq + beta1_dot_beta2*beta1_dot_beta2;
+
+                            // Scale the number of collisions by multiplying by `min_N`
+                            // to reflect the fact that we only sampled `max_N` pairs
+                            // instead of `NI1*NI2`
+                            Real const d2L_dE1_dE2 = PhysConst::c *
+                                std::sqrt(amrex::max(radicand, 0.0_rt)) * min_N *
+                                w1[j_1] * w2[j_2] / (dV * bin_size_1 * bin_size_2) * dt; // m^-2 eV^-2
+
+                            amrex::Real &data = d_table(bin_1, bin_2);
+                            amrex::HostDevice::Atomic::Add(&data, d2L_dE1_dE2);
+                        }
+
+                        if (max_N == NI1) {
+                            i_1 += min_N;
+                        }
+                        if (max_N == NI2) {
+                            i_2 += min_N;
+                        }
+                    } // k
+                }); // cells
+
+                // bins_1, bins_2 and indep_pairs go out of scope (and their device
+                // buffers may be reused by the next region or box, on a different GPU stream)
+                // before the amrex::For above is guaranteed to have finished reading them
+                amrex::Gpu::streamSynchronize();
+            } // pairing regions
         } // boxes
     } // levels
 
